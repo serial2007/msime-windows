@@ -112,6 +112,11 @@ Write-Host "Inno Setup 编译器：$resolvedIsccPath"
 Write-Host "安装脚本：$resolvedIssPath"
 Write-Host "安装包版本：$appVersion（VersionInfo $versionInfo）"
 
+# 在生成产品安装程序前读取实际暂存的 PE 清单；仅读取，不影响现有签名。
+if ($resolvedIssPath -eq (Join-Path $PSScriptRoot 'msime_setup.iss')) {
+    & (Join-Path $PSScriptRoot '../scripts/ci/embed-server-manifest.ps1') -BuildDir 'installer/server_exe' -VerifyOnly
+}
+
 $isccArgs = @()
 if ($Light) {
     $isccArgs += '/DLightPackage=1'

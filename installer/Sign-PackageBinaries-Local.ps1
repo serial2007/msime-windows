@@ -176,6 +176,12 @@ $certificate = Initialize-LocalTestCertificate
 $script:thumbprint = $certificate.Thumbprint
 $script:signTool = Find-SignTool
 
+# 直接用 CMake 构建的 Release 可能仍带默认清单。签名之前嵌入正式清单；
+# 再次打包同一份已签名的文件时只读校验，以免修改签名覆盖的字节。
+$serverPath = Join-Path $PSScriptRoot 'server_exe/MetasequoiaImeServer.exe'
+$alreadySigned = Test-SignedByLocalTestCertificate -LiteralPath $serverPath
+& (Join-Path $PSScriptRoot '../scripts/ci/embed-server-manifest.ps1') -BuildDir 'installer/server_exe' -VerifyOnly:$alreadySigned
+
 $signedCount = 0
 $skippedCount = 0
 foreach ($target in $targets) {

@@ -4,7 +4,8 @@
 param(
     [string]$BuildDir = 'server/build-release/bin/Release',
     [string]$ManifestPath = 'server/MetasequoiaImeServer.manifest',
-    [string]$ManifestTool
+    [string]$ManifestTool,
+    [switch]$VerifyOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,6 @@ Set-StrictMode -Version Latest
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $buildRoot = (Resolve-Path (Join-Path $repoRoot $BuildDir)).Path
 $binary = Join-Path $buildRoot 'MetasequoiaImeServer.exe'
-$manifest = (Resolve-Path (Join-Path $repoRoot $ManifestPath)).Path
 
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
     throw "Server binary not found: $binary"
@@ -35,10 +35,13 @@ if ([string]::IsNullOrWhiteSpace($ManifestTool) -or
     throw 'mt.exe not found in the Windows SDK.'
 }
 
-Write-Host "Embedding $manifest into $binary"
-& $ManifestTool -manifest $manifest "-outputresource:$binary;1"
-if ($LASTEXITCODE -ne 0) {
-    throw "Server manifest embedding failed ($LASTEXITCODE)"
+if (-not $VerifyOnly) {
+    $manifest = (Resolve-Path (Join-Path $repoRoot $ManifestPath)).Path
+    Write-Host "Embedding $manifest into $binary"
+    & $ManifestTool -manifest $manifest "-outputresource:$binary;1"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Server manifest embedding failed ($LASTEXITCODE)"
+    }
 }
 
 # Read the resource back through mt.exe so a successful process exit cannot hide a
