@@ -42,6 +42,19 @@ constexpr std::size_t MinimumCaret(bool japanese, Policy policy, const Char *raw
     return !japanese && IsMode(false, policy, raw, length) ? 1 : 0;
 }
 
+template <typename Char>
+constexpr bool RouteCandidateKey(bool negotiated, bool japanese, Policy policy, const Char *raw, std::size_t length,
+                                 std::uint32_t key, std::uint32_t character, std::uint32_t modifiers)
+{
+    return negotiated && length > (japanese ? 0u : 1u) && IsMode(japanese, policy, raw, length) &&
+           (modifiers & 7u) == 0 && ((key == 0xBD && character == '-') || (key == 0xBB && character == '='));
+}
+
+constexpr bool CandidateKeyTurnsPage(bool routed, bool enabled, std::uint32_t key, int page)
+{
+    return routed && enabled && (key == 0xBB || (key == 0xBD && page > 0));
+}
+
 enum class KeyAction
 {
     None,

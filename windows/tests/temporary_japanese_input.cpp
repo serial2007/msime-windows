@@ -43,6 +43,22 @@ void Classification()
                 for (UINT modifiers : {2u, 4u, 6u})
                     CHECK(Classify(raw, L'-', full, policy, modifiers).Function == FUNCTION_NONE);
             }
+    for (bool japanese : {false, true})
+    {
+        auto raw = japanese ? std::wstring(L"ka") : std::wstring(L"Rka");
+        for (auto key : {VK_OEM_MINUS, VK_OEM_PLUS})
+        {
+            const auto ch = key == VK_OEM_MINUS ? L'-' : L'=';
+            const bool routed = RouteCandidateKey(true, japanese, Allowed, raw.data(), raw.size(), key, ch, 0);
+            CHECK(routed);
+            CHECK(!RouteCandidateKey(false, japanese, Allowed, raw.data(), raw.size(), key, ch, 0));
+            CHECK(!RouteCandidateKey(true, japanese, Allowed, raw.data(), raw.size(), key, ch, 2));
+            CHECK(CandidateKeyTurnsPage(routed, true, key, 0) == (ch == L'='));
+            CHECK(CandidateKeyTurnsPage(routed, true, key, 1));
+            CHECK(!CandidateKeyTurnsPage(routed, false, key, 1));
+        }
+    }
+    CHECK(!RouteCandidateKey(true, false, Allowed, L"R", 1, VK_OEM_MINUS, '-', 0));
     // Fresh compositions intentionally ignore the previous session's R prefix.
     CHECK(Classify(L"", L'-').Function == FUNCTION_NONE);
     CHECK(Classify(L"", L'-', true).Function == FUNCTION_INPUT);

@@ -379,6 +379,18 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
         return TRUE;
     }
 
+    if (FanyImeTemporaryJapanese::RouteCandidateKey(
+            SupportsJapaneseCandidatePaging(), Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed),
+            GetTemporaryJapanesePolicy(), _keystrokeBuffer.Get(), _keystrokeBuffer.GetLength(), uCode, pwch ? *pwch : 0,
+            Global::ModifiersDown))
+    {
+        if (pKeyState)
+        {
+            pKeyState->Category = CATEGORY_CANDIDATE;
+            pKeyState->Function = FUNCTION_SERVER_CANDIDATE_KEY;
+        }
+        return TRUE;
+    }
     if (IsJapaneseLongVowelKey(uCode, pwch ? *pwch : 0, _keystrokeBuffer.Get(), _keystrokeBuffer.GetLength()))
     {
         if (pKeyState)

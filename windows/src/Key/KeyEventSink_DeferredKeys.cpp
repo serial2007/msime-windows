@@ -776,12 +776,18 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
         }
     }
 
+    if (FanyImeTemporaryJapanese::RouteCandidateKey(
+            SupportsJapaneseCandidatePaging(), shadow.japaneseMode, shadow.temporaryJapanesePolicy,
+            shadow.rawInput.data(), shadow.rawInput.size(), *classifiedCode, *classifiedWch, capturedModifiers))
+        return setKeyState(CATEGORY_CANDIDATE, FUNCTION_SERVER_CANDIDATE_KEY);
     const auto japaneseKey = ClassifyJapaneseKey(
         *classifiedCode, *classifiedWch, capturedModifiers, shadow.japaneseMode, shadow.temporaryJapanesePolicy,
         shadow.rawInput.data(), shadow.rawInput.size(), shadow.inputLength > 0);
     const bool japaneseKeyMode = FanyImeTemporaryJapanese::IsMode(shadow.japaneseMode, shadow.temporaryJapanesePolicy,
                                                                   shadow.rawInput.data(), shadow.rawInput.size());
-    if (isInputKey && japaneseKey.Function == FUNCTION_INPUT)
+    if (isInputKey &&
+        (japaneseKey.Function == FUNCTION_INPUT ||
+         (japaneseKeyMode && shadow.inputLength > 0 && *classifiedCode == VK_OEM_7 && *classifiedWch == L'\'')))
         return setKeyState(CATEGORY_COMPOSING, FUNCTION_INPUT);
 
     if (shadow.candidateActive && isInputKey)
