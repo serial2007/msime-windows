@@ -757,7 +757,7 @@ void CMetasequoiaIME::IpcWorkerThread(CMetasequoiaIME *pIME)
         {
             if (pIME->_workerPipeGeneration.load(std::memory_order_acquire) != workerGeneration)
                 continue;
-            pIME->_temporaryJapanesePolicy.store(FanyImeTemporaryJapanese::FromPayload(buf.data[0]),
+            pIME->_temporaryJapanesePolicy.store(FanyImeTemporaryJapanese::FromPolicyFrame(buf.data),
                                                  std::memory_order_relaxed);
         }
         else if (buf.msg_type == Global::DataToTsfWorkerThreadMsgType::InputModeChanged)

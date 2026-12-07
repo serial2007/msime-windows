@@ -34,13 +34,11 @@ std::wstring BuildCreateWordPipePayloadWithCaret(bool client_supports_restore,
                                                  const std::string &remaining_raw_input_with_cases,
                                                  const std::string &current_output_text)
 {
-    std::wstring payload = BuildCreateWordPipePayload(remaining_raw_input_with_cases, current_output_text);
-    if (FanyImeIpc::ShouldCreateWordFrameCarryCaret(client_supports_restore, GlobalIme::composition.caret_position,
-                                                    remaining_raw_input_with_cases.size()))
-    {
-        payload += L'\t' + std::to_wstring(GlobalIme::composition.caret_position);
-    }
-    return payload;
+    const auto caret = GlobalIme::composition.caret_position;
+    const bool send_caret =
+        FanyImeIpc::ShouldCreateWordFrameCarryCaret(client_supports_restore, caret, remaining_raw_input_with_cases.size());
+    return BuildCreateWordPipePayload(remaining_raw_input_with_cases, current_output_text,
+                                      send_caret ? std::optional<size_t>(caret) : std::nullopt);
 }
 
 // 快捷短语组的调频：选中组里的一条让组前移，越过整组选了排在后面的普通候选让组后退。
@@ -109,6 +107,19 @@ void LearnEnglishSlot(const WordItem &selected, size_t absolute_index, const std
     }
 }
 } // namespace
+
+void event_listener_detail::RememberJapaneseCandidate(const WordItem &item, bool first,
+                                                      const std::vector<WordItem> &items, uint64_t client_id,
+                                                      uint64_t activation_epoch)
+{
+    if (item.scheme != SchemeType::JapaneseRomaji || (first && item.source == CandidateSource::UserDatabase) ||
+        GetConfiguredFrequencyAdjustment().japanese_mode == "disabled")
+        return;
+
+    const auto [context_key, entry_key] = FanyNamedPipe::RankingKeysForCandidate(item);
+    FanyNamedPipe::EnqueueAdjustCandidateRankingTask(false, false, context_key, entry_key, item.word, client_id,
+                                                     activation_epoch, {}, false, true, &items, true);
+}
 
 namespace FanyNamedPipe
 {
@@ -391,6 +402,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             !was_creating_word_before_selection || GlobalIme::composition.creating_word.all_segments_first;
         const bool first_word_hit = is_first_page_first && prior_segments_first;
         const auto &selection_items = page_choice ? *page_choice->page->items : Global::candidate_ui.items;
+        RememberJapaneseCandidate(curWordItem, is_first_page_first, selection_items, client_id, activation_epoch);
         LearnQuickPhraseOrder(curWordItem, absolute_index, selection_items, client_id, activation_epoch);
         LearnEnglishSlot(curWordItem, absolute_index, selection_items, client_id, activation_epoch);
         Global::candidate_ui.selected_text = selected_page_word;
@@ -550,6 +562,10 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             g_inputSession->get_pinyin_sequence_with_cases(), g_inputSession->prefix_end());
         const bool caret_prefix_selection =
             g_inputSession->prefix_end() < g_inputSession->get_pinyin_sequence_with_cases().size();
+        // Keep the chosen prefix available when the Japanese engine queries
+        // the remaining keys. History is updated only when text is committed.
+        if (japanese_candidate)
+            SyncJapaneseRankingContext(GlobalIme::composition.creating_word.prefix_text + curWord);
         auto selection_transition = g_inputSession->advance_composition_after_selection(
             curWordPinyin, curWord, curWordItem.canonical_pinyin, curWordItem.scheme);
         if (caret_prefix_selection)
@@ -587,6 +603,16 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             GlobalIme::composition.creating_word.all_segments_first = first_word_hit;
             Global::MsgTypeToTsf = Global::DataFromServerMsgType::NeedToCreateWord;
             GlobalIme::composition.segmented_pinyin = selection_transition.current_segmentation_with_cases;
+            if (japanese_candidate || g_r_mode_triggered)
+            {
+                const auto suffix_size = g_inputSession->get_pinyin_sequence_with_cases().size();
+                GlobalIme::composition.caret_position = caret_prefix_selection ? 0 : suffix_size;
+                if (g_r_mode_triggered)
+                {
+                    GlobalIme::composition.segmented_pinyin.insert(0, "R");
+                    ++GlobalIme::composition.caret_position;
+                }
+            }
             SyncShuangpinPreeditForms();
 
             PrepareCandidateList(client_id, activation_epoch);
@@ -621,7 +647,8 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             GlobalIme::composition.creating_word.preedit = creating_word_progress.preedit;
             /* 更新一下中间态的造词时 tsf 端所需的数据 */
             Global::candidate_ui.selected_text = BuildCreateWordPipePayloadWithCaret(
-                ClientNegotiatedCompositionRestore(client_id), g_inputSession->get_pinyin_sequence_with_cases(),
+                ClientNegotiatedCompositionRestore(client_id),
+                (g_r_mode_triggered && isNeedCreateWord ? "R" : "") + g_inputSession->get_pinyin_sequence_with_cases(),
                 GlobalIme::composition.creating_word.prefix_text);
             if (creating_word_progress.completed)
             { /* 最终的造词 */
@@ -688,7 +715,10 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             Global::ai_candidate = {};
         }
 
-        AppendAiContext(learnedWord);
+        if (!japanese_candidate)
+            AppendAiContext(learnedWord);
+        else if (!isNeedCreateWord)
+            AppendAiContext(wstring_to_string(Global::candidate_ui.selected_text));
 
         if (!isNeedCreateWord)
         {
@@ -717,7 +747,8 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             // 编辑键里「raw 变了且 caret==0 → 光标移到串尾」的判定会误触发：前缀选词后
             // caret 已按造词帧的 caret 字段归 0，DLL 光标停在后缀首，Server 却跳到串尾，
             // 之后的插入与移动两侧分叉。
-            GlobalIme::composition.raw_input_with_cases = g_inputSession->get_pinyin_sequence_with_cases();
+            GlobalIme::composition.raw_input_with_cases =
+                (g_r_mode_triggered ? "R" : "") + g_inputSession->get_pinyin_sequence_with_cases();
             /* TODO: 这里到 main 线程的时候，可能下面的那个清理状态的操作已经执行了，因此，这里可能会导致 string
              * 越界的问题 */
             RequestShowCandidateWindow();

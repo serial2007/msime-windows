@@ -15,6 +15,7 @@
 #include <minwindef.h>
 #include <winuser.h>
 #include "Ipc.h"
+#include "../../../engine/contracts/romaji_preedit.h"
 #include "fmt/xchar.h"
 
 //////////////////////////////////////////////////////////////////////
@@ -215,7 +216,27 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalizeForVKReturn(TfEditCookie ec, _I
     // matches the Normal branch of _HandleCandidateFinalize and mirrors the
     // Server, which drops its own creating_word state when the candidate
     // presenter teardown below sends HideCandidateWnd.
-    const std::wstring commitText = GlobalIme::word_for_creating_word + keyStrokebuffer.ToWString();
+    const auto raw = keyStrokebuffer.ToWString();
+    const auto policy = GetTemporaryJapanesePolicy();
+    const bool fullJapanese = Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed);
+    const bool japaneseEnter =
+        FanyImeTemporaryJapanese::RoutePreeditEnter(fullJapanese, policy, raw.data(), raw.size(), VK_RETURN, 0);
+    auto commitText = GlobalIme::word_for_creating_word;
+    if (japaneseEnter)
+    {
+        const std::string keys(raw.begin(), raw.end());
+        if (!fullJapanese && (policy & FanyImeTemporaryJapanese::OriginalEnter))
+            commitText = japanese::TemporaryJapaneseOriginalText(keys, commitText);
+        else
+            commitText = japanese::JapanesePreeditCommitText(
+                keys, !fullJapanese, commitText, FanyImeTemporaryJapanese::InlineStyle(policy),
+                (policy & FanyImeTemporaryJapanese::JisKana) != 0,
+                _pCompositionProcessorEngine->GetRenderedPreeditSuffix(fullJapanese ? 0u : 1u));
+    }
+    else
+        commitText += raw;
+    if (japaneseEnter && commitText.empty())
+        return _HandleCancel(ec, pContext);
     GlobalIme::word_for_creating_word.clear();
     GlobalIme::pending_create_word_preedit.clear();
 

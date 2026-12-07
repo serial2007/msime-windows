@@ -404,6 +404,14 @@ void CCompositionProcessorEngine::SetRenderedPreedit(std::wstring preedit, size_
     _renderedPreeditCaretMap = std::move(caretMap);
 }
 
+std::optional<std::wstring_view> CCompositionProcessorEngine::GetRenderedPreeditSuffix(size_t rawOffset) const
+{
+    if (_renderedPreedit.empty() || _renderedPreeditCaretMap.size() != _keystrokeBuffer.GetLength() + 1 ||
+        rawOffset >= _renderedPreeditCaretMap.size() || _renderedPreeditCaretMap[rawOffset] > _renderedPreedit.size())
+        return std::nullopt;
+    return std::wstring_view(_renderedPreedit).substr(_renderedPreeditCaretMap[rawOffset]);
+}
+
 DWORD_PTR CCompositionProcessorEngine::GetRenderedCaretPosition() const
 {
     if (!_renderedPreeditCaretMap.empty() && _renderedPreeditCaretMap.size() == _keystrokeBuffer.GetLength() + 1)

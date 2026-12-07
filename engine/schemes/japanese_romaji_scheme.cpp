@@ -59,7 +59,10 @@ void JapaneseRomajiScheme::set_raw_input(const std::string &raw_input, const std
 {
     raw_input_ = raw_input_with_cases.empty() ? raw_input : raw_input_with_cases;
     raw_input_.erase(std::remove_if(raw_input_.begin(), raw_input_.end(),
-                                    [](unsigned char ch) { return !std::isalpha(ch) && ch != '\'' && ch != '-'; }),
+                                    [](unsigned char ch) {
+                                        return !std::isalpha(ch) && ch != '\'' && ch != '-' &&
+                                               ch != japanese::RomajiEditBoundary;
+                                    }),
                      raw_input_.end());
     key_strokes_.clear();
 }

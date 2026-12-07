@@ -1,5 +1,7 @@
 #include "tests/includes/test_framework.h"
 #include "tests/includes/test_utf8_path.h"
+#include "engine/contracts/assets/assets.h"
+#include "engine/core/data_path.h"
 #include "engine/japanese/romaji_converter.h"
 #include "engine/japanese/japanese_sentence_decoder.h"
 #include "engine/japanese/japanese_matrix_search.h"
@@ -7,12 +9,14 @@
 #include "engine/schemes/japanese_romaji_scheme.h"
 #include "src/session/engine_input_session.h"
 #include "ipc/input_key_policy.h"
+#include "ipc/japanese_script_text.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <memory>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <tuple>
 
 namespace
 {
@@ -51,6 +55,7 @@ std::filesystem::path CreateJapaneseDatabase()
     if (sqlite3_open(test::Utf8(path).c_str(), &db) != SQLITE_OK)
         throw std::runtime_error("Failed to create Japanese test database.");
     const char *sql = "CREATE TABLE japanese_lexicon(code TEXT,value TEXT,weight INTEGER,PRIMARY KEY(code,value));"
+                      "INSERT INTO japanese_lexicon VALUES('nihongo','日本語',25);"
                       "INSERT INTO japanese_lexicon VALUES('qa','亜',20);"
                       "INSERT INTO japanese_lexicon VALUES('qa','会',10);"
                       "INSERT INTO japanese_lexicon VALUES('qwatashi','私',30);"
@@ -75,6 +80,35 @@ TEST_CASE(JapaneseRomajiConvertsCommonImeSpellings)
     REQUIRE_EQ(japanese::HiraganaToKatakana("にほんご"), std::string("ニホンゴ"));
     REQUIRE_EQ(japanese::HiraganaToRomaji("かわいい"), std::string("kawaii"));
     REQUIRE_EQ(japanese::HiraganaToRomaji("にほんご"), std::string("nihongo"));
+}
+
+TEST_CASE(JapaneseMidwordEditsSurviveSessionRestoreAndCommit)
+{
+    std::string raw = "a";
+    size_t caret = 0;
+    japanese::EditRomajiUnits(raw, caret, 'N', L'n');
+    JapaneseRomajiScheme scheme;
+    scheme.set_raw_input(raw, raw);
+    raw = scheme.build_request().raw_input_with_cases;
+    REQUIRE(japanese::JapanesePreeditCommitText(raw, false, {}, japanese::PreeditStyle::Kana, false) == L"nあ");
+    REQUIRE(FanyImeIpc::JapaneseScriptText(raw, VK_F9) == L"ｎａ");
+    japanese::EditRomajiUnits(raw, caret, 'A', L'a');
+    REQUIRE_EQ(raw, std::string("naa"));
+    REQUIRE(FanyImeIpc::JapaneseScriptText(raw, VK_F6) == L"なあ");
+}
+
+TEST_CASE(JapaneseScriptKeysCommitTheRequestedWidthAndScript)
+{
+    for (const auto &[raw, hiragana, katakana, halfwidth, fullwidth] :
+         {std::tuple{"ga'pyas", L"がぴゃs", L"ガピャs", L"ｶﾞﾋﾟｬs", L"ｇａｐｙａｓ"},
+          std::tuple{"ko-hi-", L"こーひー", L"コーヒー", L"ｺｰﾋｰ", L"ｋｏ－ｈｉ－"},
+          std::tuple{"youn", L"ようん", L"ヨウン", L"ﾖｳﾝ", L"ｙｏｕｎ"}})
+    {
+        REQUIRE(FanyImeIpc::JapaneseScriptText(raw, VK_F6) == hiragana);
+        REQUIRE(FanyImeIpc::JapaneseScriptText(raw, VK_F7) == katakana);
+        REQUIRE(FanyImeIpc::JapaneseScriptText(raw, VK_F8) == halfwidth);
+        REQUIRE(FanyImeIpc::JapaneseScriptText(raw, VK_F9) == fullwidth);
+    }
 }
 
 TEST_CASE(JapaneseRomajiLongVowelKeyTypesChounpu)
@@ -207,9 +241,17 @@ TEST_CASE(JapaneseProviderCombinesGeneratedKanaAndSqliteCandidates)
         direct.raw_input_with_cases = "qa";
         direct.valid = true;
         const auto direct_candidates = provider.query(direct);
-        REQUIRE_EQ(direct_candidates.size(), static_cast<size_t>(2));
-        REQUIRE_EQ(direct_candidates[0].word, std::string("亜"));
-        REQUIRE_EQ(direct_candidates[1].word, std::string("会"));
+        // A raw SQLite key can also be a valid romaji spelling. Both dictionary
+        // entries keep their weight order alongside the literal kana candidates.
+        const auto first = WordIndex(direct_candidates, "亜");
+        const auto second = WordIndex(direct_candidates, "会");
+        REQUIRE(first < second && second < direct_candidates.size());
+        REQUIRE_EQ(direct_candidates[first].pinyin, direct.raw_input_with_cases);
+        REQUIRE_EQ(direct_candidates[second].pinyin, direct.raw_input_with_cases);
+        const auto reading = japanese::ConvertRomaji(direct.raw_input);
+        REQUIRE(reading.complete);
+        REQUIRE(ContainsWord(direct_candidates, reading.hiragana));
+        REQUIRE(ContainsWord(direct_candidates, japanese::HiraganaToKatakana(reading.hiragana)));
 
         QueryRequest prefix;
         prefix.scheme = SchemeType::JapaneseRomaji;
@@ -263,19 +305,25 @@ TEST_CASE(JapaneseProviderShowsPhrasesBeforeConvertedKana)
         request.raw_input_with_cases = "nihong";
         request.valid = true;
         const auto candidates = provider.query(request);
-        REQUIRE(ContainsWord(candidates, "にほん"));
-        REQUIRE(ContainsWord(candidates, "ニホン"));
+        const auto full = [&](const WordItem &item) { return item.pinyin == request.raw_input; };
+        REQUIRE(std::is_partitioned(candidates.begin(), candidates.end(), full));
+        const auto phrase = WordIndex(candidates, "日本語");
+        REQUIRE(phrase < candidates.size() && full(candidates[phrase]));
+        for (const auto *word : {"にほん", "ニホン"})
+        {
+            const auto prefix = WordIndex(candidates, word);
+            REQUIRE(phrase < prefix && prefix < candidates.size());
+            REQUIRE_EQ(candidates[prefix].pinyin, std::string("nihon"));
+            REQUIRE_EQ(request.raw_input.substr(candidates[prefix].pinyin.size()), std::string("g"));
+        }
     }
     std::filesystem::remove(path);
 }
 
-TEST_CASE(JapaneseMatrixSearchDecodesWholeSentenceWhenModelAvailable)
+TEST_CASE(JapaneseMatrixSearchDecodesWholeSentenceWithProductModel)
 {
-    const auto workspace = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path();
-    const auto model = workspace / "MetasequoiaImeDict" / "out" / "dict_japanese.dat";
-    if (!std::filesystem::is_regular_file(model))
-        return;
-
+    const auto model = metasequoia::data_file_path(metasequoia::assets::japanese_model);
+    REQUIRE(std::filesystem::is_regular_file(model));
     japanese::JapaneseSentenceDecoder decoder(test::Utf8(model));
     REQUIRE(decoder.ready());
     japanese::JapaneseMatrixSearch search(decoder);
@@ -316,13 +364,10 @@ TEST_CASE(JapaneseMatrixSearchDecodesWholeSentenceWhenModelAvailable)
     REQUIRE(!pending_consonant.empty());
 }
 
-TEST_CASE(JapaneseSentenceDecoderReadsGeneratedMozcModelWhenAvailable)
+TEST_CASE(JapaneseSentenceDecoderReadsProductMozcModel)
 {
-    const auto workspace = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path();
-    const auto model = workspace / "MetasequoiaImeDict" / "out" / "dict_japanese.dat";
-    if (!std::filesystem::is_regular_file(model))
-        return;
-
+    const auto model = metasequoia::data_file_path(metasequoia::assets::japanese_model);
+    REQUIRE(std::filesystem::is_regular_file(model));
     japanese::JapaneseSentenceDecoder decoder(test::Utf8(model));
     REQUIRE(decoder.ready());
     const auto candidates = decoder.Decode("にほんご", 12);

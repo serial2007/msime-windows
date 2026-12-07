@@ -28,6 +28,7 @@
 #include "../../../engine/contracts/ipc_negotiation.h"
 #include "../../../engine/contracts/dictionary_lookup_keys.h"
 #include "KeyEventSinkInternal.h"
+#include "JisKanaKey.h"
 #include "VimMode.h"
 
 using namespace key_event_sink_detail;
@@ -324,6 +325,13 @@ void AllowDictionaryPopupForeground()
     AllowSetForegroundWindow(process != 0 ? process : ASFW_ANY);
 }
 
+bool IsJapaneseModeToggle(UINT code, UINT modifiers)
+{
+    return FanyImeProtocol::IsJapaneseModeShortcut(code, modifiers) && SupportsJapaneseModeShortcut() &&
+           (GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 && (GetAsyncKeyState(VK_RWIN) & 0x8000) == 0 &&
+           FanyUtils::ReadConfiguredSwitchLanguageHotkeys().japanese_ctrl_shift_r;
+}
+
 bool IsCharacterSetInputModeToggle(UINT code, UINT modifiers)
 {
     return FanyImeProtocol::IsCharacterSetShortcut(code, modifiers) && (GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 &&
@@ -444,14 +452,14 @@ void CMetasequoiaIME::_QueueCapsLockEdge(bool actualKeyDown)
 //
 //----------------------------------------------------------------------------
 
-BOOL CMetasequoiaIME::_IsKeyEaten(         //
-    _In_ ITfContext *pContext,             //
-    UINT codeIn,                           //
-    _Out_ UINT *pCodeOut,                  //
-    _Out_writes_(1) WCHAR *pwch,           //
-    _Out_opt_ _KEYSTROKE_STATE *pKeyState, //
-    _In_opt_ const WCHAR *translatedWch,   //
-    bool freshCompositionState             //
+BOOL CMetasequoiaIME::_IsKeyEaten(             //
+    _In_ ITfContext *pContext,                 //
+    UINT codeIn,                               //
+    _Out_ UINT *pCodeOut,                      //
+    _Out_writes_(1) WCHAR *pwch,               //
+    _Out_opt_ _KEYSTROKE_STATE *pKeyState,     //
+    _In_opt_ const WCHAR *translatedWch,       //
+    bool freshCompositionState, LPARAM keyData //
 )
 {
     pContext;
@@ -523,12 +531,13 @@ BOOL CMetasequoiaIME::_IsKeyEaten(         //
     if (isOpen) // Chinese mode
     {
         const UINT shortcutModifiers = CaptureIpcModifiers();
-        if (!_serverUnavailableFallbackActive && IsCharacterSetInputModeToggle(*pCodeOut, shortcutModifiers))
+        if (!_serverUnavailableFallbackActive && (IsJapaneseModeToggle(*pCodeOut, shortcutModifiers) ||
+                                                  IsCharacterSetInputModeToggle(*pCodeOut, shortcutModifiers)))
         {
             if (pKeyState)
             {
                 pKeyState->Category = CATEGORY_COMPOSING;
-                pKeyState->Function = FUNCTION_TOGGLE_CHARACTER_SET;
+                pKeyState->Function = *pCodeOut == 'R' ? FUNCTION_CYCLE_INPUT_MODE : FUNCTION_TOGGLE_CHARACTER_SET;
             }
             return TRUE;
         }
@@ -609,11 +618,65 @@ BOOL CMetasequoiaIME::_IsKeyEaten(         //
         //
         // eat only keys that CKeyHandlerEditSession can handles.
         //
+        const auto &buffer = pCompositionProcessorEngine->GetKeystrokeBuffer();
+        if (!freshCompositionState && FanyImeTemporaryJapanese::RoutePreeditEnter(
+                                          Global::JapaneseInputModeEnabled.load(), GetTemporaryJapanesePolicy(),
+                                          buffer.Get(), buffer.GetLength(), *pCodeOut, shortcutModifiers))
+        {
+            if (pKeyState)
+            {
+                pKeyState->Category = CATEGORY_CANDIDATE;
+                pKeyState->Function = FanyImeTemporaryJapanese::NeedsOriginalJisKeys(
+                                          Global::JapaneseInputModeEnabled.load(), GetTemporaryJapanesePolicy())
+                                          ? FUNCTION_SERVER_CANDIDATE_KEY
+                                          : FUNCTION_FINALIZE_CANDIDATELISTForVKReturn;
+            }
+            return TRUE;
+        }
+        if (!freshCompositionState &&
+            FanyImeTemporaryJapanese::RouteRomajiUnitEdit(
+                Global::JapaneseInputModeEnabled.load(), GetTemporaryJapanesePolicy(), buffer.Get(), buffer.GetLength(),
+                pCompositionProcessorEngine->GetCaretPosition(), *pCodeOut, wch, shortcutModifiers))
+        {
+            if (pKeyState)
+            {
+                pKeyState->Category = CATEGORY_CANDIDATE;
+                pKeyState->Function = FUNCTION_ROMAJI_UNIT_EDIT;
+            }
+            return TRUE;
+        }
+        const WCHAR jisSource = wch;
+        if (ClassifyJisKana(*pCodeOut, keyData, shortcutModifiers, Global::JapaneseInputModeEnabled.load(),
+                            GetTemporaryJapanesePolicy(), buffer.Get(), freshCompositionState ? 0 : buffer.GetLength(),
+                            wch))
+        {
+            if (pwch)
+                *pwch = wch;
+            if (pKeyState)
+            {
+                pKeyState->Category = CATEGORY_CANDIDATE;
+                pKeyState->Function = FUNCTION_JIS_KANA;
+                pKeyState->jisSource = jisSource;
+            }
+            return TRUE;
+        }
+        if (SupportsJapaneseStandaloneMarks() &&
+            FanyImeTemporaryJapanese::RouteStandaloneMark(
+                Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed), GetTemporaryJapanesePolicy(),
+                buffer.Get(), freshCompositionState ? 0 : buffer.GetLength(), *pCodeOut, wch, shortcutModifiers))
+        {
+            if (pKeyState)
+            {
+                pKeyState->Category = CATEGORY_CANDIDATE;
+                pKeyState->Function = FUNCTION_SERVER_CANDIDATE_KEY;
+            }
+            return TRUE;
+        }
         const BOOL ret =
             freshCompositionState
                 ? pCompositionProcessorEngine->IsVirtualKeyNeedForFreshComposition(*pCodeOut, pwch, pKeyState)
                 : pCompositionProcessorEngine->IsVirtualKeyNeed(*pCodeOut, pwch, isComposing, candidateMode,
-                                                                _isCandidateWithWildcard, pKeyState);
+                                                                _isCandidateWithWildcard, shortcutModifiers, pKeyState);
         if (ret)
         {
             return TRUE;
@@ -979,7 +1042,8 @@ STDAPI CMetasequoiaIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARA
             _KEYSTROKE_STATE smartState = {};
             WCHAR smartWch = L'\0';
             UINT smartCode = 0;
-            if (_IsKeyEaten(pContext, static_cast<UINT>(wParam), &smartCode, &smartWch, &smartState) &&
+            if (_IsKeyEaten(pContext, static_cast<UINT>(wParam), &smartCode, &smartWch, &smartState, nullptr, false,
+                            lParam) &&
                 (smartState.Function == FUNCTION_SMART_PUNCTUATION_CONVERT ||
                  smartState.Function == FUNCTION_SMART_PUNCTUATION_REVERT))
             {
@@ -1009,7 +1073,7 @@ STDAPI CMetasequoiaIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARA
     _KEYSTROKE_STATE KeystrokeState;
     WCHAR wch = '\0';
     UINT code = 0;
-    *pIsEaten = _IsKeyEaten(pContext, (UINT)wParam, &code, &wch, &KeystrokeState);
+    *pIsEaten = _IsKeyEaten(pContext, (UINT)wParam, &code, &wch, &KeystrokeState, nullptr, false, lParam);
 
     if (wParam == VK_ESCAPE && !_IsKeyboardDisabled())
     {
@@ -1145,7 +1209,8 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         _KEYSTROKE_STATE probeState = {};
         WCHAR probeWch = L'\0';
         UINT probeCode = 0;
-        if (_IsKeyEaten(pContext, static_cast<UINT>(wParam), &probeCode, &probeWch, &probeState) &&
+        if (_IsKeyEaten(pContext, static_cast<UINT>(wParam), &probeCode, &probeWch, &probeState, nullptr, false,
+                        lParam) &&
             (probeState.Function == FUNCTION_SMART_PUNCTUATION_CONVERT ||
              probeState.Function == FUNCTION_SMART_PUNCTUATION_REVERT))
         {
@@ -1227,13 +1292,13 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
     else
     {
         PerfTimer isKeyEatenTimer;
-        *pIsEaten = _IsKeyEaten( //
-            pContext,            //
-            (UINT)wParam,        //
-            &code,               //
-            &wch,                //
-            &KeystrokeState,     //
-            translatedWch        //
+        *pIsEaten = _IsKeyEaten(         //
+            pContext,                    //
+            (UINT)wParam,                //
+            &code,                       //
+            &wch,                        //
+            &KeystrokeState,             //
+            translatedWch, false, lParam //
         );
     }
     // Idempotent with the OnTestKeyDown call; replayed keys only pass here.
@@ -1380,7 +1445,8 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
             // TestKeyDown owned this key. Do not send it as ordinary input.
             return KeyDownDispatchResult::Complete;
         }
-        if (KeystrokeState.Function == FUNCTION_CYCLE_INPUT_MODE && !SupportsTrilingualCycle())
+        if (KeystrokeState.Function == FUNCTION_CYCLE_INPUT_MODE &&
+            !(code == 'R' ? SupportsJapaneseModeShortcut() : SupportsTrilingualCycle()))
         {
             // A reconnect may replace the peer after the language hotkey was queued.
             // Keep it eaten, but never send a cycle to an unnegotiated Server.
@@ -1403,6 +1469,13 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         Global::Keycode = code;
         Global::wch = wch;
         Global::ModifiersDown = capturedModifiers;
+        if (KeystrokeState.Function == FUNCTION_ROMAJI_UNIT_EDIT)
+            Global::ModifiersDown |= FanyImePipeFlags::JapaneseUnitEditKey;
+        if (KeystrokeState.Function == FUNCTION_JIS_KANA)
+            Global::ModifiersDown |= FanyImePipeFlags::JapaneseKanaKey;
+        if (KeystrokeState.Function == FUNCTION_SERVER_CANDIDATE_KEY && SupportsJapaneseStandaloneMarks() &&
+            FanyImeTemporaryJapanese::JapaneseMark(wch))
+            Global::ModifiersDown |= FanyImePipeFlags::JapaneseMarkRequest;
         if (KeystrokeState.Function == FUNCTION_SERVER_COMPOSITION_REWRITE)
         {
             // Same re-check as the horizontal arrows below: the flag is what makes the Server answer this key with
@@ -1488,8 +1561,12 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         }
 
         PerfTimer writeShmTimer;
-        WriteDataToSharedMemory(Global::Keycode, wch, Global::ModifiersDown, includeCaretAnchor ? keyPoint : nullptr, 0,
-                                L"", KeyEventPayloadWriteMask(includeCaretAnchor));
+        const bool sendJisSource = KeystrokeState.Function == FUNCTION_JIS_KANA && SupportsJapaneseOriginalEnter() &&
+                                   !Global::JapaneseInputModeEnabled.load() && KeystrokeState.jisSource >= L'!' &&
+                                   KeystrokeState.jisSource <= L'~';
+        WriteDataToSharedMemory(Global::Keycode, wch, Global::ModifiersDown, includeCaretAnchor ? keyPoint : nullptr,
+                                sendJisSource ? 1 : 0, sendJisSource ? std::wstring(1, KeystrokeState.jisSource) : L"",
+                                KeyEventPayloadWriteMask(includeCaretAnchor) | (sendJisSource ? 0b110000u : 0));
 
         PerfTimer sendKeyEventTimer;
         const KeyEventSendResult sendResult = SendKeyEventToUIProcess(
@@ -1526,7 +1603,8 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         // FUNCTION_SERVER_COMPOSITION_REWRITE shares the path: its reply is either the rewritten composition
         // (CompositionRestored, applied by the handler) or, for a guide key the Server cannot rewrite, the
         // punctuation commit -- both with the committing reply budget, since that punctuation may commit.
-        if ((KeystrokeState.Function == FUNCTION_SERVER_CANDIDATE_KEY ||
+        if ((KeystrokeState.Function == FUNCTION_ROMAJI_UNIT_EDIT || KeystrokeState.Function == FUNCTION_JIS_KANA ||
+             KeystrokeState.Function == FUNCTION_SERVER_CANDIDATE_KEY ||
              KeystrokeState.Function == FUNCTION_SERVER_COMPOSITION_REWRITE) &&
             _msgWndHandle)
         {
@@ -1742,7 +1820,7 @@ STDAPI CMetasequoiaIME::OnTestKeyUp(ITfContext *pContext, WPARAM wParam, LPARAM 
     WCHAR wch = '\0';
     UINT code = 0;
 
-    *pIsEaten = _IsKeyEaten(pContext, (UINT)wParam, &code, &wch, &KeystrokeState);
+    *pIsEaten = _IsKeyEaten(pContext, (UINT)wParam, &code, &wch, &KeystrokeState, nullptr, false, lParam);
 
     return S_OK;
 }
@@ -1809,7 +1887,7 @@ STDAPI CMetasequoiaIME::OnKeyUp(ITfContext *pContext, WPARAM wParam, LPARAM lPar
     _KEYSTROKE_STATE KeystrokeState = {};
     WCHAR wch = '\0';
     UINT code = 0;
-    *pIsEaten = _IsKeyEaten(pContext, (UINT)wParam, &code, &wch, &KeystrokeState);
+    *pIsEaten = _IsKeyEaten(pContext, (UINT)wParam, &code, &wch, &KeystrokeState, nullptr, false, lParam);
 
     return S_OK;
 }

@@ -2,6 +2,14 @@
 
 Base: `develop` at `53649d9d12f3d71929f47f3a5fd43c7b3b70a83b`.
 
+The host observations below describe that revision. With the current defaults,
+Left moves by one kana. In temporary Japanese mode, Enter commits the initial
+R, any selected text, and the remaining spelling without separators. For example,
+typing `Rise` commits `Rise`. Selecting 世界 in `Rsekaichuu` then pressing Enter
+commits `R世界chuu`. With the preedit option selected, `R'ようn` commits `ようn`.
+With minus/equal paging enabled, `=` advances the candidate page. The current regression cases are in `temporary_japanese_input`
+and the engine and Server Japanese conversion suites.
+
 ## Automated coverage
 
 `temporary_japanese_input` includes the same production TSF key adapter used by
@@ -9,7 +17,7 @@ normal and deferred classification. It checks the resulting composing/input or
 punctuation actions, full and temporary Japanese eligibility, repeated tests,
 Ctrl/Alt, fresh compositions, raw strings containing consecutive long vowels,
 and the shared insertion/backspace/caret boundaries. It also exercises policy
-updates and exact one-character Worker payload validation.
+updates and validation of both legacy and negotiated Worker payloads.
 
 The test does not slice source files, mock a TIP or instantiate a host. It does
 not test the full deferred FIFO, TSF edit sessions, actual pipe delivery or stale

@@ -67,9 +67,8 @@ struct QueryRequest
     metasequoia::PrefixCompletionOptions prefix_completion;
     // 整句候选来源与去重补位选项，默认全关。
     SentenceAssociationOptions sentence_association;
-    // 给神经重排看的前文：本会话最近上屏的文本。空着也能重排，只是模型看不到语境，「shanghai」
-    // 到底是上海还是伤害就只能靠词格自己的静态分。词典层只取末尾若干字（RerankOptions::
-    // context_chars），所以这里给多了也无妨。
+    // 本地重排使用的会话前文。中文神经重排取最近上屏文本，日语词格还可带上当前已选段。
+    // 各方案只取自己需要的末尾长度，前文不会写进候选的上屏文本。
     std::string rescoring_context;
     // Wubi wildcard mode and the code in hand holds a z: the provider matches the code as a
     // pattern (z = one arbitrary letter) instead of a prefix range. Never set for other schemes.

@@ -400,6 +400,38 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
     fs::remove_all(unique_root, ec);
 }
 
+TEST_CASE(japanese_preedit_defaults_and_independent_settings_survive_reload)
+{
+    const auto root = MakeProfileRoot() / L"japanese-preedit";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    SeedTemplate(root / L"metasequoiaime");
+    {
+        ScopedConfigLocation location(root);
+        InitImeConfig();
+        using japanese::PreeditStyle;
+        REQUIRE(GetConfiguredJapanesePreeditStyle(false) == PreeditStyle::Kana);
+        REQUIRE(GetConfiguredJapanesePreeditStyle(true) == PreeditStyle::Kana);
+        REQUIRE(GetConfiguredJapaneseEditByKana());
+        REQUIRE(GetConfiguredJapaneseREnterOriginal());
+        REQUIRE(!SetConfiguredJapaneseREnter("unknown"));
+        REQUIRE(SetConfiguredJapaneseREnter("preedit"));
+        REQUIRE(SetConfiguredJapanesePreeditStyle(false, "segmented"));
+        REQUIRE(SetConfiguredJapanesePreeditStyle(true, "raw"));
+        REQUIRE(SetConfiguredJapaneseEditByKana(false));
+        InitImeConfig();
+        REQUIRE(GetConfiguredJapanesePreeditStyle(false) == PreeditStyle::Segmented);
+        REQUIRE(GetConfiguredJapanesePreeditStyle(true) == PreeditStyle::Raw);
+        REQUIRE(!GetConfiguredJapaneseEditByKana());
+        REQUIRE(!GetConfiguredJapaneseREnterOriginal());
+        REQUIRE(SetConfiguredJapaneseREnter("original"));
+        REQUIRE(SetConfiguredJapanesePreeditStyle(false, "kana"));
+        REQUIRE(SetConfiguredJapanesePreeditStyle(true, "kana"));
+        REQUIRE(SetConfiguredJapaneseEditByKana(true));
+    }
+    std::filesystem::remove_all(root, ec);
+}
+
 TEST_CASE(trilingual_runtime_language_preserves_preferences_without_writing_config)
 {
     namespace fs = std::filesystem;

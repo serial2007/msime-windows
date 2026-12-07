@@ -199,9 +199,13 @@ FanyImeIpc::VariantChoiceScope CurrentVariantChoiceScope(const WordItem &item);
 // 每个按键包到达时调用：记下它是否来自密码 / PIN 输入框，并在宿主或焦点会话变化时清空 AI 上下文。
 void NoteAiContextKeySource(uint64_t client_id, uint64_t activation_epoch, bool sensitive_field);
 void AppendAiContext(const std::string &committed_word);
+void SyncJapaneseRankingContext(std::string_view selected_prefix);
+void RememberJapaneseCandidate(const WordItem &item, bool first, const std::vector<WordItem> &items,
+                              uint64_t client_id, uint64_t activation_epoch);
 // current_output_text 是造词前缀的输出文字（creating_word.prefix_text），原样放进管道。
 std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_with_cases,
-                                        const std::string &current_output_text);
+                                        const std::string &current_output_text,
+                                        std::optional<size_t> caret = std::nullopt);
 // segmented_pinyin 定下来之后调用：双拼组合时把原串切分和全拼切分记进 GlobalIme::composition，
 // 供「双拼显示全拼」使用，其余组合清空。
 void SyncShuangpinPreeditForms();
@@ -285,7 +289,8 @@ void EnqueueAdjustCandidateRankingTask(bool english, bool wubi, const std::strin
                                        const std::string &entry_key, const std::string &word, uint64_t client_id,
                                        uint64_t activation_epoch, const std::string &canonical_pinyin,
                                        bool confirm_temporary_pinyin, bool allow_ranking_fallback,
-                                       const std::vector<WordItem> *ranking_candidates = nullptr);
+                                       const std::vector<WordItem> *ranking_candidates = nullptr,
+                                       bool japanese = false);
 // 长词前缀补全（#1343）选中后的调频：只把它在自己的完整读音 key 下升到组内首位，不按排位挪位置。
 void EnqueueBumpPinyinWeightTask(const std::string &key, const std::string &word, uint64_t client_id,
                                  uint64_t activation_epoch);

@@ -15,6 +15,13 @@ struct SentenceCandidate
     std::int64_t cost = 0;
     // 已转换读音的 UTF-8 字节数；0 表示补全候选，消耗全部已输入的罗马音。
     size_t reading_length = 0;
+    bool isolated_long_vowel = false;
+    bool uncertain_form = false;
+    bool single_lemma = false;
+    std::uint16_t final_pos_group = 0;
+    size_t unmapped_kana = 0;
+    // Full dictionary reading for a completion that consumes fewer keys.
+    std::string completion_reading;
 };
 
 struct JapaneseLemma
@@ -45,10 +52,15 @@ class JapaneseSentenceDecoder
     std::vector<JapaneseLemma> PrefixLemmasContinuing(const std::string &reading_prefix,
                                                       const std::vector<std::string> &next_kana,
                                                       size_t limit = 32) const;
+    std::vector<SentenceCandidate> PredictWordForms(const std::string &reading,
+                                                    const std::vector<std::string> &next_kana,
+                                                    bool predict_terminal = false) const;
     int ConnectionCost(std::uint16_t right_id, std::uint16_t left_id) const;
 
   private:
     friend class JapaneseMatrixSearch;
+
+    std::vector<JapaneseLemma> NearbyCompletions(const std::string &prefix, size_t max_extra_kana, size_t limit) const;
 
     struct Token
     {
@@ -61,6 +73,9 @@ class JapaneseSentenceDecoder
         std::int32_t word_cost = 0;
     };
 
+    std::vector<JapaneseLemma> RankContinuations(const std::string &reading_prefix,
+                                                 const std::vector<std::string> &next_kana, size_t limit,
+                                                 size_t max_extra_kana = std::string::npos) const;
     bool Load(const std::string &path);
     Token TokenAt(size_t index) const;
     JapaneseLemma MakeLemma(std::uint32_t token_id) const;
@@ -81,6 +96,12 @@ class JapaneseSentenceDecoder
     const char *connection_data_ = nullptr;
     const char *string_data_ = nullptr;
     size_t token_count_ = 0;
-    std::unordered_map<std::string, std::vector<std::uint32_t>> short_prefix_index_;
+    struct ReadingRange
+    {
+        size_t start, end;
+        std::vector<std::uint32_t> best_tokens;
+    };
+    std::unordered_map<std::string_view, ReadingRange> short_prefix_index_;
+    std::unordered_map<std::string_view, std::vector<std::uint32_t>> terminal_auxiliaries_;
 };
 } // namespace japanese

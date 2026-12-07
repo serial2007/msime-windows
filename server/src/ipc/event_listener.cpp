@@ -1,4 +1,6 @@
 #include "event_listener.h"
+#include "engine/contracts/ipc_protocol_limits.h"
+#include "engine/contracts/preedit_caret_map.h"
 #include "engine/contracts/temporary_japanese_input.h"
 #include <Windows.h>
 #include <debugapi.h>
@@ -962,6 +964,19 @@ void AppendAiContext(const std::string &committed_word)
         g_inputSession->set_rescoring_context(g_ai_context);
 }
 
+void SyncJapaneseRankingContext(std::string_view selected_prefix)
+{
+    if (!g_inputSession || g_inputSession->current_scheme_type() != SchemeType::JapaneseRomaji)
+        return;
+    std::string context;
+    if (!g_ai_sensitive_field)
+    {
+        context = g_ai_context;
+        context += selected_prefix;
+    }
+    g_inputSession->set_rescoring_context(std::move(context));
+}
+
 void SyncShuangpinPreeditForms()
 {
     auto &composition = GlobalIme::composition;
@@ -987,15 +1002,27 @@ void SyncShuangpinPreeditForms()
 }
 
 std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_with_cases,
-                                        const std::string &current_output_text)
+                                        const std::string &current_output_text, std::optional<size_t> caret)
 {
-    // remaining_raw \t committed_word \t display_preedit
-    // display_preedit matches the candidate-window preedit (汉字 + 剩余分词).
-    // Legacy TSF only reads the first two fields.
+    // remaining_raw \t committed_word \t display_preedit [\t caret]
     const std::wstring remaining = string_to_wstring(remaining_raw_input_with_cases);
     const std::wstring word = string_to_wstring(current_output_text);
-    const std::wstring preedit = BuildTsfPreedit(word, remaining_raw_input_with_cases);
-    return remaining + L'\t' + word + L'\t' + preedit;
+    const std::wstring trailer = caret ? L'\t' + std::to_wstring(*caret) : std::wstring{};
+    std::wstring preedit = BuildTsfPreedit(word, remaining_raw_input_with_cases);
+    if (GlobalIme::composition.japanese_romaji)
+    {
+        const size_t framing = remaining.size() + word.size() + 2 + trailer.size();
+        if (framing + preedit.size() > FanyImePipeLimits::CandidateTextMaxLength)
+        {
+            const size_t marker = preedit.find(FanyImePreeditCaretMap::kMarker);
+            if (marker != std::wstring::npos)
+                preedit.resize(marker);
+            // TSF can render the preview from the raw spelling and converted prefix.
+            if (framing + preedit.size() > FanyImePipeLimits::CandidateTextMaxLength)
+                preedit.clear();
+        }
+    }
+    return remaining + L'\t' + word + L'\t' + preedit + trailer;
 }
 } // namespace event_listener_detail
 
@@ -1022,16 +1049,22 @@ FanyImeTemporaryJapanese::Policy TemporaryJapanesePolicy()
     // Keep the underlying Chinese scheme available to TSF's queued language-cycle projection.
     const auto scheme = GetConfiguredInputScheme();
     const bool allowed =
-        GetConfiguredRModeEnabled() && (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
+        GetConfiguredRModeEnabled() &&
+        (GetActiveInputMode() == "japanese" || scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
     std::lock_guard lock(g_status_snapshot_mutex);
     return static_cast<FanyImeTemporaryJapanese::Policy>(
         (allowed ? FanyImeTemporaryJapanese::Allowed : 0) |
+        (GetConfiguredJapaneseREnterOriginal() ? FanyImeTemporaryJapanese::OriginalEnter : 0) |
+        FanyImeTemporaryJapanese::InlineStyleBits(GetConfiguredJapanesePreeditStyle(false)) |
+        (GetConfiguredJapaneseSchema() == "jis_kana"
+             ? FanyImeTemporaryJapanese::JisKana
+             : (GetConfiguredJapaneseEditByKana() ? FanyImeTemporaryJapanese::EditByKana : 0)) |
         (g_latest_english_input_mode ? FanyImeTemporaryJapanese::EnglishCandidates : 0));
 }
 
 std::wstring TemporaryJapanesePolicyPayload()
 {
-    return std::wstring(1, FanyImeTemporaryJapanese::ToPayload(TemporaryJapanesePolicy()));
+    return FanyImeTemporaryJapanese::PolicyFrame(TemporaryJapanesePolicy());
 }
 
 void CancelCloudCandidateRequest()
@@ -1108,7 +1141,9 @@ std::wstring BuildUiLessPagePayload(const std::wstring &preedit)
 bool SendUiLessCompositionToClient(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id)
 {
     std::wstring preedit;
-    if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+    if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin ||
+        (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Raw && g_r_mode_triggered &&
+         g_inputSession && g_inputSession->current_scheme_type() == SchemeType::Quanpin))
     {
         preedit = GetTsfPreedit();
     }

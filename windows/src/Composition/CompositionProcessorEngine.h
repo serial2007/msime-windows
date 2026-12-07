@@ -7,6 +7,8 @@
 #include "Compartment.h"
 #include "define.h"
 #include <vector>
+#include <string_view>
+#include <optional>
 
 class CCompositionProcessorEngine
 {
@@ -40,7 +42,7 @@ class CCompositionProcessorEngine
     }
 
     BOOL IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCHAR *pwch, BOOL fComposing, CANDIDATE_MODE candidateMode,
-                          BOOL hasCandidateWithWildcard, _Out_opt_ _KEYSTROKE_STATE *pKeyState);
+                          BOOL hasCandidateWithWildcard, UINT modifiers, _Out_opt_ _KEYSTROKE_STATE *pKeyState);
     BOOL IsVirtualKeyNeedForFreshComposition(UINT uCode, _In_reads_(1) WCHAR *pwch,
                                              _Out_opt_ _KEYSTROKE_STATE *pKeyState);
 
@@ -93,6 +95,7 @@ class CCompositionProcessorEngine
     // 按键缓冲长度对不上时按字母个数映射。
     void SetRenderedPreedit(std::wstring preedit, size_t prefixLength, std::vector<size_t> caretMap = {});
     DWORD_PTR GetRenderedCaretPosition() const;
+    std::optional<std::wstring_view> GetRenderedPreeditSuffix(size_t rawOffset) const;
 
     DWORD_PTR GetVirtualKeyLength()
     {
